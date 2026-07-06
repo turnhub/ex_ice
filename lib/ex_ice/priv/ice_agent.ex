@@ -60,6 +60,7 @@ defmodule ExICE.Priv.ICEAgent do
     :on_new_candidate,
     :aggressive_nomination,
     :keep_selected_pair,
+    :keepalive_use_candidate,
     :if_discovery_module,
     :transport_module,
     :gatherer,
@@ -158,6 +159,7 @@ defmodule ExICE.Priv.ICEAgent do
       on_new_candidate: opts[:on_new_candidate] || controlling_process,
       aggressive_nomination: Keyword.get(opts, :aggressive_nomination, false),
       keep_selected_pair: Keyword.get(opts, :keep_selected_pair, false),
+      keepalive_use_candidate: Keyword.get(opts, :keepalive_use_candidate, false),
       if_discovery_module: if_discovery_module,
       transport_module: transport_module,
       gatherer: Gatherer.new(if_discovery_module, transport_module, ip_filter, ports),
@@ -3092,7 +3094,14 @@ defmodule ExICE.Priv.ICEAgent do
     local_cand = Map.fetch!(ice_agent.local_cands, pair.local_cand_id)
     remote_cand = Map.fetch!(ice_agent.remote_cands, pair.remote_cand_id)
 
-    req = binding_request(ice_agent, local_cand, false)
+    # Some ICE-lite media servers stop answering consent/keepalive checks that
+    # lack USE-CANDIDATE, even though RFC 7675 only defines it for connectivity
+    # checks. Opt-in libwebrtc parity: send it on the selected pair when controlling.
+    nominate =
+      ice_agent.keepalive_use_candidate and ice_agent.role == :controlling and
+        pair.id == ice_agent.selected_pair_id
+
+    req = binding_request(ice_agent, local_cand, nominate)
     raw_req = Message.encode(req)
 
     dst = {remote_cand.address, remote_cand.port}

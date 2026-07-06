@@ -633,6 +633,139 @@ defmodule ExICE.Priv.ICEAgentTest do
       assert new_pair.responses_received == pair.responses_received
     end
 
+    test "keepalive_use_candidate option defaults to false and is stored when set" do
+      default_agent =
+        ICEAgent.new(
+          controlling_process: self(),
+          role: :controlling,
+          transport_module: Transport.Mock,
+          if_discovery_module: IfDiscovery.MockSingle
+        )
+
+      assert default_agent.keepalive_use_candidate == false
+
+      opted_in_agent =
+        ICEAgent.new(
+          controlling_process: self(),
+          role: :controlling,
+          keepalive_use_candidate: true,
+          transport_module: Transport.Mock,
+          if_discovery_module: IfDiscovery.MockSingle
+        )
+
+      assert opted_in_agent.keepalive_use_candidate == true
+    end
+
+    test "includes USE-CANDIDATE on the selected pair when keepalive_use_candidate is set" do
+      ice_agent =
+        ICEAgent.new(
+          controlling_process: self(),
+          role: :controlling,
+          aggressive_nomination: true,
+          keepalive_use_candidate: true,
+          if_discovery_module: IfDiscovery.MockSingle,
+          transport_module: Transport.Mock
+        )
+        |> ICEAgent.set_remote_credentials("someufrag", "somepwd")
+        |> ICEAgent.gather_candidates()
+        |> ICEAgent.add_remote_candidate(@remote_cand)
+
+      ice_agent = connect(ice_agent)
+
+      [pair] = Map.values(ice_agent.checklist)
+      assert ice_agent.selected_pair_id == pair.id
+
+      [socket] = ice_agent.sockets
+      ice_agent = ICEAgent.handle_keepalive_timeout(ice_agent, pair.id)
+
+      assert packet = Transport.Mock.recv(socket)
+      assert {:ok, msg} = ExSTUN.Message.decode(packet)
+      assert msg.type == %ExSTUN.Message.Type{class: :request, method: :binding}
+      assert {:ok, %UseCandidate{}} = ExSTUN.Message.get_attribute(msg, UseCandidate)
+      assert length(msg.attributes) == 6
+
+      # the keepalive must still authenticate
+      assert :ok == ExSTUN.Message.check_fingerprint(msg)
+      assert :ok == ExSTUN.Message.authenticate(msg, ice_agent.remote_pwd)
+    end
+
+    test "does not include USE-CANDIDATE on non-selected pairs even when enabled" do
+      # without aggressive nomination, connect/1 leaves the pair succeeded+valid
+      # but not selected, so this keepalive goes through the no-selected-pair path
+      ice_agent =
+        ICEAgent.new(
+          controlling_process: self(),
+          role: :controlling,
+          keepalive_use_candidate: true,
+          if_discovery_module: IfDiscovery.MockSingle,
+          transport_module: Transport.Mock
+        )
+        |> ICEAgent.set_remote_credentials("someufrag", "somepwd")
+        |> ICEAgent.gather_candidates()
+        |> ICEAgent.add_remote_candidate(@remote_cand)
+
+      ice_agent = connect(ice_agent)
+      assert ice_agent.selected_pair_id == nil
+
+      [pair] = Map.values(ice_agent.checklist)
+      [socket] = ice_agent.sockets
+      ice_agent = ICEAgent.handle_keepalive_timeout(ice_agent, pair.id)
+
+      assert packet = Transport.Mock.recv(socket)
+      assert {:ok, msg} = ExSTUN.Message.decode(packet)
+      assert length(msg.attributes) == 5
+    end
+
+    test "controlled agent does not include USE-CANDIDATE in keepalives even when enabled" do
+      ice_agent =
+        ICEAgent.new(
+          controlling_process: self(),
+          role: :controlled,
+          keepalive_use_candidate: true,
+          if_discovery_module: IfDiscovery.MockSingle,
+          transport_module: Transport.Mock
+        )
+        |> ICEAgent.set_remote_credentials("remoteufrag", "remotepwd")
+        |> ICEAgent.gather_candidates()
+        |> ICEAgent.add_remote_candidate(@remote_cand)
+
+      [socket] = ice_agent.sockets
+      [remote_cand] = Map.values(ice_agent.remote_cands)
+
+      # the controlling peer sends a check with USE-CANDIDATE, nominating the pair
+      raw_req =
+        binding_request(
+          ice_agent.role,
+          ice_agent.tiebreaker,
+          "remoteufrag",
+          ice_agent.local_ufrag,
+          ice_agent.local_pwd
+        )
+
+      ice_agent =
+        ICEAgent.handle_udp(ice_agent, socket, remote_cand.address, remote_cand.port, raw_req)
+
+      _resp = Transport.Mock.recv(socket)
+
+      # our own triggered check succeeds
+      ice_agent = ICEAgent.handle_ta_timeout(ice_agent)
+      assert req = Transport.Mock.recv(socket)
+      {:ok, req} = ExSTUN.Message.decode(req)
+      resp = binding_response(req.transaction_id, ice_agent.transport_module, socket, "remotepwd")
+
+      ice_agent =
+        ICEAgent.handle_udp(ice_agent, socket, remote_cand.address, remote_cand.port, resp)
+
+      [pair] = Map.values(ice_agent.checklist)
+      assert ice_agent.selected_pair_id == pair.id
+
+      ice_agent = ICEAgent.handle_keepalive_timeout(ice_agent, pair.id)
+      assert packet = Transport.Mock.recv(socket)
+      assert {:ok, msg} = ExSTUN.Message.decode(packet)
+      # Username, ICEControlled, Priority, MessageIntegrity, Fingerprint — no UseCandidate
+      assert length(msg.attributes) == 5
+    end
+
     test "timeout on unconnected pair", %{ice_agent: ice_agent} do
       [socket] = ice_agent.sockets
       [pair] = Map.values(ice_agent.checklist)
