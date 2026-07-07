@@ -90,6 +90,12 @@ defmodule ExICE.ICEAgent do
   * `keep_selected_pair` - when `true`, once a candidate pair is selected the agent will
   not switch to a higher-priority pair. Defaults to `false`. Useful when a mid-session path
   change would break an in-progress upper-layer handshake (e.g. DTLS over a TURN relay).
+  * `keepalive_use_candidate` - when `true` and the agent is controlling, keepalive binding
+  requests sent on the selected pair include the USE-CANDIDATE attribute, matching libwebrtc's
+  behavior. RFC 7675 does not require the attribute in consent checks, but some ICE-lite media
+  servers (e.g. OpenAI Realtime, see https://bugzilla.mozilla.org/show_bug.cgi?id=2037009) stop
+  answering keepalives that lack it, which eventually fails an otherwise healthy connection.
+  Defaults to `false`.
   * `on_gathering_state_change` - where to send gathering state change notifications. Defaults to a process that spawns `ExICE`.
   * `on_connection_state_change` - where to send connection state change notifications. Defaults to a process that spawns `ExICE`.
   * `on_data` - where to send data. Defaults to a process that spawns `ExICE`.
@@ -114,6 +120,7 @@ defmodule ExICE.ICEAgent do
           ice_transport_policy: :all | :relay,
           aggressive_nomination: boolean(),
           keep_selected_pair: boolean(),
+          keepalive_use_candidate: boolean(),
           on_gathering_state_change: pid() | nil,
           on_connection_state_change: pid() | nil,
           on_data: pid() | nil,
